@@ -1,0 +1,10 @@
+CONFIG_TYPE = "type"
+
+FILTER_TYPE_CUSTOM = "custom"
+FILTER_TYPE_EQUALS = "equals"
+FILTER_TYPE_ISIN = "isin"
+
+CONFIG_FILTER_SOURCE_COLUMN = "source_column"
+CONFIG_FILTER_SOURCE_VALUE = "source_value"
+CONFIG_FILTER_TARGET_COLUMN = "target_column"
+CONFIG_FILTER_TARGET_VALUE = "target_value"
