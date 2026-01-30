@@ -1,0 +1,56 @@
+You are a software engineer tasked with fixing a bug in a data validation project. The project builds SQL WHERE filters for validation queries.
+
+### Bug Description
+
+When validating tables using random rows with binary primary keys on Snowflake, the application fails when the random row sample size exceeds 50. Snowflake has a limitation: "SQL compilation error: In-list contains more than 50 non-constant values."
+
+Binary primary keys are represented as `FROM_HEX('...')` expressions, which Snowflake treats as non-constant values. When constructing IN clauses like:
+
+```sql
+WHERE BINARY_ID IN (FROM_HEX('...'), FROM_HEX('...'), ...)
+```
+
+If the list has more than 50 items, Snowflake rejects the query.
+
+### Current Behavior
+
+The system generates a single large IN list with all sampled primary key values, which works for small sample sizes but fails on Snowflake when the list exceeds 50 items.
+
+### Expected Behavior
+
+For Snowflake with non-constant IN list values (like `FROM_HEX` expressions), the system should split large IN lists (more than 50 items) into multiple smaller IN clauses combined with OR:
+
+```sql
+WHERE (BINARY_ID IN (item1, item2, ..., item50) OR BINARY_ID IN (item51, item52, ...))
+```
+
+### Your Tasks
+
+1. Explore the codebase to understand how IN filters are constructed
+2. Identify where the IN list is built and compiled to SQL
+3. Implement a fix that splits large non-constant IN lists for Snowflake
+4. Add or update tests to verify the fix works correctly
+5. Ensure the fix doesn't break other database backends
+
+### Input Files
+
+Focus on these areas:
+- `data_validation/validation_builder.py` - handles filter construction
+- `data_validation/query_builder/query_builder.py` - handles SQL generation for filters
+- `tests/` - contains unit tests for validation builder
+
+### Output Requirements
+
+Provide:
+1. The complete fixed source code files
+2. Any new or modified test files
+3. Brief explanation of the changes made
+
+### Evaluation Criteria
+
+Your solution will be evaluated on:
+- Correctly handles Snowflake IN list limitation
+- Works for other database backends (BigQuery, etc.)
+- Tests pass
+- Code is clean and maintainable
+- Well documention
