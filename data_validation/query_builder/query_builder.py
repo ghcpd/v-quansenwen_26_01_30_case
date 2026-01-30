@@ -56,8 +56,17 @@ class FilterField:
             non_constant = any(
                 isinstance(v, SqlExpr) and not v.is_constant for v in values
             )
+            
+            # For Snowflake with non-constant values, split large IN lists into multiple OR clauses
             if client_name == "snowflake" and non_constant and len(values) > 50:
-                raise ValueError("In-list contains more than 50 non-constant values")
+                # Split values into chunks of 50
+                chunks = [values[i : i + 50] for i in range(0, len(values), 50)]
+                in_clauses = []
+                for chunk in chunks:
+                    compiled = ", ".join(_compile_value(v) for v in chunk)
+                    in_clauses.append(f"{_col_ref(table_alias, self.left)} IN ({compiled})")
+                # Combine multiple IN clauses with OR, wrapped in parentheses
+                return "(" + " OR ".join(in_clauses) + ")"
 
             compiled = ", ".join(_compile_value(v) for v in values)
             return f"{_col_ref(table_alias, self.left)} IN ({compiled})"
