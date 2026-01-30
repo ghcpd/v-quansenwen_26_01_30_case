@@ -56,10 +56,22 @@ class FilterField:
             non_constant = any(
                 isinstance(v, SqlExpr) and not v.is_constant for v in values
             )
+
+            col_sql = _col_ref(table_alias, self.left)
+
+            # Snowflake limits IN lists to 50 *non-constant* values. Expressions like
+            # FROM_HEX('...') are considered non-constant. Split into OR-ed chunks when needed.
             if client_name == "snowflake" and non_constant and len(values) > 50:
-                raise ValueError("In-list contains more than 50 non-constant values")
+                chunks = [values[i : i + 50] for i in range(0, len(values), 50)]
+                compiled_chunks = [
+                    f"{col_sql} IN (" + ", ".join(_compile_value(v) for v in chunk) + ")"
+                    for chunk in chunks
+                ]
+                if len(compiled_chunks) == 1:
+                    return compiled_chunks[0]
+                return "(" + " OR ".join(compiled_chunks) + ")"
 
             compiled = ", ".join(_compile_value(v) for v in values)
-            return f"{_col_ref(table_alias, self.left)} IN ({compiled})"
+            return f"{col_sql} IN ({compiled})"
 
         raise ValueError(f"Unknown filter expr: {self.expr}")
