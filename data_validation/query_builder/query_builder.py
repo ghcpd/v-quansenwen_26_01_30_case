@@ -56,10 +56,16 @@ class FilterField:
             non_constant = any(
                 isinstance(v, SqlExpr) and not v.is_constant for v in values
             )
+            col_ref = _col_ref(table_alias, self.left)
             if client_name == "snowflake" and non_constant and len(values) > 50:
-                raise ValueError("In-list contains more than 50 non-constant values")
+                chunks = [values[i : i + 50] for i in range(0, len(values), 50)]
+                in_parts = []
+                for chunk in chunks:
+                    compiled = ", ".join(_compile_value(v) for v in chunk)
+                    in_parts.append(f"{col_ref} IN ({compiled})")
+                return "(" + " OR ".join(in_parts) + ")"
 
             compiled = ", ".join(_compile_value(v) for v in values)
-            return f"{_col_ref(table_alias, self.left)} IN ({compiled})"
+            return f"{col_ref} IN ({compiled})"
 
         raise ValueError(f"Unknown filter expr: {self.expr}")

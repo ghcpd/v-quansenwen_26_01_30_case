@@ -1,0 +1,249 @@
+Session: Fixing Snowflake IN List Limitations in SQL Queries
+User: You are a software engineer tasked with fixing a bug in a data validation project. The project builds SQL WHERE filters for validation queries.
+
+### Bug Description
+
+When validating tables using random rows with binary primary keys on Snowflake, the application fails when the random row sample size exceeds 50. Snowflake has a limitation: "SQL compilation error: In-list contains more than 50 non-constant values."
+
+Binary primary keys are represented as `FROM_HEX('...')` expressions, which Snowflake treats as non-constant values. When constructing IN clauses like:
+
+```sql
+WHERE BINARY_ID IN (FROM_HEX('...'), FROM_HEX('...'), ...)
+```
+
+If the list has more than 50 items, Snowflake rejects the query.
+
+### Current Behavior
+
+The system generates a single large IN list with all sampled primary key values, which works for small sample sizes but fails on Snowflake when the list exceeds 50 items.
+
+### Expected Behavior
+
+For Snowflake with non-constant IN list values (like `FROM_HEX` expressions), the system should split large IN lists (more than 50 items) into multiple smaller IN clauses combined with OR:
+
+```sql
+WHERE (BINARY_ID IN (item1, item2, ..., item50) OR BINARY_ID IN (item51, item52, ...))
+```
+
+### Your Tasks
+
+1. Explore the codebase to understand how IN filters are constructed
+2. Identify where the IN list is built and compiled to SQL
+3. Implement a fix that splits large non-constant IN lists for Snowflake
+4. Add or update tests to verify the fix works correctly
+5. Ensure the fix doesn't break other database backends
+
+### Input Files
+
+Focus on these areas:
+- `data_validation/validation_builder.py` - handles filter construction
+- `data_validation/query_builder/query_builder.py` - handles SQL generation for filters
+- `tests/` - contains unit tests for validation builder
+
+### Output Requirements
+
+Provide:
+1. The complete fixed source code files
+2. Any new or modified test files
+3. Brief explanation of the changes made
+
+### Evaluation Criteria
+
+Your solution will be evaluated on:
+- Correctly handles Snowflake IN list limitation
+- Works for other database backends (BigQuery, etc.)
+- Tests pass
+- Code is clean and maintainable
+- Well documention
+GitHub Copilot: Read [](data_validation/validation_builder.py)
+Read [](data_validation/query_builder/query_builder.py)
+Read [](tests/test_validation_builder.py)
+Using "Apply Patch"
+```
+Using "Apply Patch"
+```
+Read [](data_validation/query_builder/query_builder.py)
+Read [](tests/test_validation_builder.py)
+Brief explanation:
+- For Snowflake,
+now splits non-constant IN lists over 50 items into multiple IN clauses joined by OR, avoiding the Snowflake non-constant IN-list limit.
+- Added tests to confirm Snowflake splits only non-constant lists, and other backends (and constant lists) remain single IN clauses.
+
+Complete fixed source code files:
+from __future__ import annotations
+
+
+class SqlExpr:
+    def __init__(self, sql: str, is_constant: bool = True):
+        self.sql = sql
+        self.is_constant = is_constant
+
+    def __str__(self) -> str:
+        return self.sql
+
+
+def from_hex(hex_string: str) -> SqlExpr:
+    return SqlExpr(f"FROM_HEX('{hex_string}')", is_constant=False)
+
+
+def _col_ref(table_alias: str, column_name: str) -> str:
+    return f"{table_alias}.
+"
+
+
+def _compile_value(value) -> str:
+    if isinstance(value, SqlExpr):
+        return str(value)
+    if isinstance(value, str):
+        return "'" + value.replace("'", "''") + "'"
+    return str(value)
+
+
+class FilterField:
+    def __init__(self, expr, left=None, right=None):
+        self.expr = expr
+        self.left = left
+        self.right = right
+
+    @staticmethod
+    def custom(raw_sql: str) -> "FilterField":
+        return FilterField(None, left=raw_sql)
+
+    @staticmethod
+    def equals(column_name: str, value) -> "FilterField":
+        return FilterField("=", left=column_name, right=value)
+
+    @staticmethod
+    def isin(column_name: str, values: list) -> "FilterField":
+        return FilterField("IN", left=column_name, right=values)
+
+    def compile(self, table_alias: str, client_name: str | None = None) -> str:
+        if self.expr is None:
+            return str(self.left)
+
+        if self.expr == "=":
+            return f"{_col_ref(table_alias, self.left)} = {_compile_value(self.right)}"
+
+        if self.expr == "IN":
+            values = list(self.right or [])
+            non_constant = any(
+                isinstance(v, SqlExpr) and not v.is_constant for v in values
+            )
+            col_ref = _col_ref(table_alias, self.left)
+            if client_name == "snowflake" and non_constant and len(values) > 50:
+                chunks = [values[i : i + 50] for i in range(0, len(values), 50)]
+                in_parts = []
+                for chunk in chunks:
+                    compiled = ", ".join(_compile_value(v) for v in chunk)
+                    in_parts.append(f"{col_ref} IN ({compiled})")
+                return "(" + " OR ".join(in_parts) + ")"
+
+            compiled = ", ".join(_compile_value(v) for v in values)
+            return f"{col_ref} IN ({compiled})"
+
+        raise ValueError(f"Unknown filter expr: {self.expr}")
+
+Any new or modified test files:
+import pytest
+
+from data_validation.clients import Client
+from data_validation.consts import (
+    CONFIG_FILTER_SOURCE_COLUMN,
+    CONFIG_FILTER_SOURCE_VALUE,
+    CONFIG_FILTER_TARGET_COLUMN,
+    CONFIG_FILTER_TARGET_VALUE,
+    CONFIG_TYPE,
+    FILTER_TYPE_ISIN,
+)
+from data_validation.query_builder.query_builder import from_hex
+from data_validation.validation_builder import ConfigManager, ValidationBuilder
+
+
+def test_snowflake_splits_large_non_constant_in_lists():
+    source = Client(name="snowflake")
+    target = Client(name="snowflake")
+    cm = ConfigManager(source_client=source, target_client=target)
+    vb = ValidationBuilder(cm)
+
+    values = [from_hex(f"{i:064x}") for i in range(51)]
+
+    vb.add_filter(
+        {
+            CONFIG_TYPE: FILTER_TYPE_ISIN,
+            CONFIG_FILTER_SOURCE_COLUMN: "BINARY_ID",
+            CONFIG_FILTER_SOURCE_VALUE: values,
+            CONFIG_FILTER_TARGET_COLUMN: "BINARY_ID",
+            CONFIG_FILTER_TARGET_VALUE: values,
+        }
+    )
+
+    sql = vb.compile_where_sql(side="source", table_alias="t7")
+
+    parts = sql.replace("WHERE ", "").split(" OR ")
+    assert len(parts) == 2
+    assert all(p.count("FROM_HEX(") <= 50 for p in parts)
+    assert all(" IN (" in p for p in parts)
+
+
+def test_snowflake_does_not_split_constant_in_lists():
+    source = Client(name="snowflake")
+    target = Client(name="snowflake")
+    cm = ConfigManager(source_client=source, target_client=target)
+    vb = ValidationBuilder(cm)
+
+    values = [str(i) for i in range(60)]
+
+    vb.add_filter(
+        {
+            CONFIG_TYPE: FILTER_TYPE_ISIN,
+            CONFIG_FILTER_SOURCE_COLUMN: "ID",
+            CONFIG_FILTER_SOURCE_VALUE: values,
+            CONFIG_FILTER_TARGET_COLUMN: "ID",
+            CONFIG_FILTER_TARGET_VALUE: values,
+        }
+    )
+
+    sql = vb.compile_where_sql(side="source", table_alias="t1")
+
+    assert " OR " not in sql
+    assert sql.count(" IN (") == 1
+
+
+def test_non_snowflake_does_not_split_non_constant_in_lists():
+    source = Client(name="bigquery")
+    target = Client(name="bigquery")
+    cm = ConfigManager(source_client=source, target_client=target)
+    vb = ValidationBuilder(cm)
+
+    values = [from_hex(f"{i:064x}") for i in range(55)]
+
+    vb.add_filter(
+        {
+            CONFIG_TYPE: FILTER_TYPE_ISIN,
+            CONFIG_FILTER_SOURCE_COLUMN: "BINARY_ID",
+            CONFIG_FILTER_SOURCE_VALUE: values,
+            CONFIG_FILTER_TARGET_COLUMN: "BINARY_ID",
+            CONFIG_FILTER_TARGET_VALUE: values,
+        }
+    )
+
+    sql = vb.compile_where_sql(side="source", table_alias="t2")
+
+    assert " OR " not in sql
+    assert sql.count(" IN (") == 1
+
+User: run test for verification
+GitHub Copilot: Configuring a Python Environment
+Completed with input: {
+  "resourcePath": "c:\\Users\\v-quansenwen\\work\\real\\professional-services-data-validator-test\\1146\\gpt-5.2-codex"
+}
+A Python Environment has been configured.  
+Creating a Virtual Environment
+Completed with input: {
+  "resourcePath": "c:\\Users\\v-quansenwen\\work\\real\\professional-services-data-validator-test\\1146\\gpt-5.2-codex"
+}
+A Python Environment has been configured.  
+Using "Run in Terminal"
+Tests passed (3).
+
+---
