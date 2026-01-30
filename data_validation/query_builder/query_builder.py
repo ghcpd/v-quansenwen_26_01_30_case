@@ -26,6 +26,10 @@ def _compile_value(value) -> str:
     return str(value)
 
 
+def _chunked(items: list, chunk_size: int) -> list[list]:
+    return [items[i : i + chunk_size] for i in range(0, len(items), chunk_size)]
+
+
 class FilterField:
     def __init__(self, expr, left=None, right=None):
         self.expr = expr
@@ -56,10 +60,18 @@ class FilterField:
             non_constant = any(
                 isinstance(v, SqlExpr) and not v.is_constant for v in values
             )
+
+            col_sql = _col_ref(table_alias, self.left)
+
             if client_name == "snowflake" and non_constant and len(values) > 50:
-                raise ValueError("In-list contains more than 50 non-constant values")
+                # Snowflake rejects IN-lists with >50 non-constant values (e.g. FROM_HEX(...)).
+                parts = []
+                for chunk in _chunked(values, 50):
+                    compiled = ", ".join(_compile_value(v) for v in chunk)
+                    parts.append(f"{col_sql} IN ({compiled})")
+                return "(" + " OR ".join(parts) + ")"
 
             compiled = ", ".join(_compile_value(v) for v in values)
-            return f"{_col_ref(table_alias, self.left)} IN ({compiled})"
+            return f"{col_sql} IN ({compiled})"
 
         raise ValueError(f"Unknown filter expr: {self.expr}")
