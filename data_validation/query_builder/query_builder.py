@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+SNOWFLAKE_MAX_NON_CONSTANT_IN_LIST = 50
+
 
 class SqlExpr:
     def __init__(self, sql: str, is_constant: bool = True):
@@ -24,6 +26,10 @@ def _compile_value(value) -> str:
     if isinstance(value, str):
         return "'" + value.replace("'", "''") + "'"
     return str(value)
+
+
+def _chunk_list(seq, size: int):
+    return [seq[i : i + size] for i in range(0, len(seq), size)]
 
 
 class FilterField:
@@ -56,8 +62,20 @@ class FilterField:
             non_constant = any(
                 isinstance(v, SqlExpr) and not v.is_constant for v in values
             )
-            if client_name == "snowflake" and non_constant and len(values) > 50:
-                raise ValueError("In-list contains more than 50 non-constant values")
+
+            if (
+                client_name == "snowflake"
+                and non_constant
+                and len(values) > SNOWFLAKE_MAX_NON_CONSTANT_IN_LIST
+            ):
+                chunks = _chunk_list(values, SNOWFLAKE_MAX_NON_CONSTANT_IN_LIST)
+                clauses = []
+                for chunk in chunks:
+                    compiled_chunk = ", ".join(_compile_value(v) for v in chunk)
+                    clauses.append(
+                        f"{_col_ref(table_alias, self.left)} IN ({compiled_chunk})"
+                    )
+                return "(" + " OR ".join(clauses) + ")"
 
             compiled = ", ".join(_compile_value(v) for v in values)
             return f"{_col_ref(table_alias, self.left)} IN ({compiled})"
